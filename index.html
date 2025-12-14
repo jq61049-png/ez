@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Smooth Gesture Particle System</title>
+
+<style>
+body {
+  margin: 0;
+  overflow: hidden;
+  background: black;
+  font-family: monospace;
+}
+
+#startOverlay {
+  position: fixed;
+  inset: 0;
+  background: black;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  z-index: 10;
+}
+
+#camBox {
+  position: fixed;
+  bottom: 10px;
+  right: 10px;
+  width: 140px;
+  height: 190px;
+  border: 2px solid white;
+  border-radius: 10px;
+  overflow: hidden;
+  z-index: 5;
+}
+
+video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+</style>
+</head>
+<body>
+
+<div id="startOverlay">Tap to Start ✋</div>
+
+<div id="camBox">
+  <video id="camView" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.155.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+/* ================= THREE ================= */
+const scene = new THREE.Scene();
+const camera3D = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 1000);
+camera3D.position.z = 65;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+document.body.appendChild(renderer.domElement);
+
+const COUNT = 3500;
+const geometry = new THREE.BufferGeometry();
+const positions = new Float32Array(COUNT * 3);
+const targetPositions = new Float32Array(COUNT * 3);
+const colors = new Float32Array(COUNT * 3);
+
+const material = new THREE.PointsMaterial({
+  size: 1.6,
+  transparent: true,
+  opacity: 0.9,
+  vertexColors: true
+});
+
+const particles = new THREE.Points(geometry, material);
+scene.add(particles);
+
+let shape = 0;
+let hue = 0;
+let expansion = 22;
+let particleSize = 1.6;
+let autoRotate = true;
+let pulse = 0;
+
+/* ================= SHAPES ================= */
+function fillShape(type, arr) {
+  for (let i = 0; i < COUNT; i++) {
+    let x, y, z;
+    const t = Math.random() * Math.PI * 2;
+
+    if (type === 0) { // sphere
+      const u = Math.random(), v = Math.random();
+      const th = 2 * Math.PI * u;
+      const ph = Math.acos(2 * v - 1);
+      x = expansion * Math.sin(ph) * Math.cos(th);
+      y = expansion * Math.sin(ph) * Math.sin(th);
+      z = expansion * Math.cos(ph);
+    }
+    else if (type === 1) { // heart
+      x = 16 * Math.pow(Math.sin(t), 3);
+      y = -(13 * Math.cos(t) - 5 * Math.cos(2*t));
+      z = (Math.random() - 0.5) * 10;
+    }
+    else if (type === 2) { // ring
+      x = expansion * Math.cos(t);
+      z = expansion * Math.sin(t);
+      y = (Math.random() - 0.5) * 6;
+    }
+    else { // fireworks
+      x = (Math.random() - 0.5) * expansion * 3;
+      y = (Math.random() - 0.5) * expansion * 3;
+      z = (Math.random() - 0.5) * expansion * 3;
+    }
+
+    arr[i*3] = x;
+    arr[i*3+1] = y;
+    arr[i*3+2] = z;
+
+    const c = new THREE.Color(`hsl(${hue},100%,60%)`);
+    colors.set([c.r, c.g, c.b], i*3);
+  }
+}
+
+fillShape(shape, positions);
+fillShape(shape, targetPositions);
+
+geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+function morphToShape(newShape) {
+  shape = newShape;
+  fillShape(shape, targetPositions);
+}
+
+/* ================= MEDIAPIPE ================= */
+const video = document.getElementById("camView");
+const overlay = document.getElementById("overlay");
+const ctx = overlay.getContext("2d");
+
+video.width = 640;
+video.height = 480;
+
+const hands = new Hands({
+  locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 0,
+  minDetectionConfidence: 0.4,
+  minTrackingConfidence: 0.4
+});
+
+const dist = (a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+let pinchLock=false, colorLock=false, rotateLock=false;
+
+hands.onResults(res => {
+  if (!res.multiHandLandmarks?.length) return;
+  const lm = res.multiHandLandmarks[0];
+
+  const pinch = dist(lm[4], lm[8]) < 0.05;
+
+  const index = dist(lm[8], lm[6]) > dist(lm[6], lm[5]) * 0.9;
+  const middle = dist(lm[12], lm[10]) > dist(lm[10], lm[9]) * 0.9;
+  const ring = dist(lm[16], lm[14]) > dist(lm[14], lm[13]) * 0.9;
+  const pinky = dist(lm[20], lm[18]) > dist(lm[18], lm[17]) * 0.9;
+
+  const open = index && middle && ring && pinky;
+  const fist = !index && !middle && !ring && !pinky;
+  const two = index && middle && !ring && !pinky;
+  const three = index && middle && ring && !pinky;
+
+  // Pinch → shape
+  if (pinch && !pinchLock) {
+    pinchLock = true;
+    morphToShape((shape+1)%4);
+  }
+  if (!pinch) pinchLock=false;
+
+  // Two fingers → color
+  if (two && !colorLock) {
+    colorLock=true;
+    hue=(hue+40)%360;
+    fillShape(shape, targetPositions);
+  }
+  if (!two) colorLock=false;
+
+  // Three fingers → toggle rotation
+  if (three && !rotateLock) {
+    rotateLock=true;
+    autoRotate=!autoRotate;
+  }
+  if (!three) rotateLock=false;
+
+  // Open / fist → scale
+  if (open) expansion=Math.min(35, expansion+0.4);
+  if (fist) expansion=Math.max(12, expansion-0.4);
+
+  // Index only → pulse
+  if (index && !middle && !ring && !pinky) pulse=1;
+
+  // Hand vertical movement → size
+  particleSize = THREE.MathUtils.clamp(
+    1.2 + (0.5 - lm[9].y) * 2,
+    0.8, 2.4
+  );
+});
+
+/* ================= ANIMATION ================= */
+renderer.setAnimationLoop(() => {
+  // Smooth morph
+  for (let i=0;i<positions.length;i++) {
+    positions[i] += (targetPositions[i] - positions[i]) * 0.08;
+  }
+  geometry.attributes.position.needsUpdate = true;
+
+  // Breathing / pulse
+  pulse *= 0.9;
+  material.size = particleSize + pulse * 0.8;
+
+  if (autoRotate) {
+    particles.rotation.y += 0.002;
+    particles.rotation.x += 0.001;
+  }
+
+  renderer.render(scene, camera3D);
+});
+
+/* ================= CAMERA ================= */
+let cam;
+document.getElementById("startOverlay").onclick = () => {
+  document.getElementById("startOverlay").style.display="none";
+  cam = new Camera(video,{
+    onFrame: async ()=>await hands.send({image:video}),
+    width:640,height:480,facingMode:"user"
+  });
+  cam.start();
+};
+
+window.addEventListener("resize",()=>{
+  camera3D.aspect=innerWidth/innerHeight;
+  camera3D.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
